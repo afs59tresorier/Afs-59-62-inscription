@@ -1,0 +1,664 @@
+// ============================================================
+//  AFS 59-62 — Système d'inscriptions formations secourisme
+//  Google Apps Script — Version complète
+//  Coller dans : script.google.com → Nouveau projet
+// ============================================================
+
+// ── CONFIGURATION — À MODIFIER AVANT DE LANCER ──────────────
+const CONFIG = {
+  ADMIN_EMAIL: "VOTRE_EMAIL@gmail.com",       // ← Votre e-mail Gmail
+  NOM_ORGANISATION: "AFS 59-62",
+  NOM_SHEET: "AFS 59-62 — Inscriptions formations",
+  IBAN: "FR76 XXXX XXXX XXXX XXXX XXXX XXX", // ← Votre IBAN
+  TITULAIRE: "Association AFS 59-62",          // ← Titulaire du compte
+
+  // Formations : code, nom complet, places max, couleur onglet
+  FORMATIONS: [
+    { code: "PSE1",    nom: "Premiers Secours en Équipe — Niveau 1", places: 12, couleur: "#4a86e8" },
+    { code: "PSE2",    nom: "Premiers Secours en Équipe — Niveau 2", places: 12, couleur: "#6aa84f" },
+    { code: "FC-PSE1", nom: "Formation Continue PSE 1",              places: 18, couleur: "#46bdc6" },
+    { code: "FC-PSE2", nom: "Formation Continue PSE 2",              places: 18, couleur: "#76a5af" },
+    { code: "BNSSA",   nom: "Brevet National Sauvetage Aquatique",   places: 24, couleur: "#e69138" },
+    { code: "GQS",     nom: "Gestes Qui Sauvent",                    places: 18, couleur: "#a64d79" },
+    { code: "SST",     nom: "Sauveteur Secouriste du Travail",       places: 12, couleur: "#cc0000" },
+  ]
+};
+
+// ── COLONNES DU SHEET ────────────────────────────────────────
+const COLS = {
+  HORODATAGE:  1,
+  NOM:         2,
+  PRENOM:      3,
+  DDN:         4,
+  LIEU_NAISS:  5,
+  DEPT_NAISS:  6,
+  ADRESSE:     7,
+  CODE_POSTAL: 8,
+  VILLE:       9,
+  EMAIL:       10,
+  TEL:         11,
+  SESSION:     12,
+  REMARQUES:   13,
+  STATUT:      14,  // "En attente" / "Confirmé" / "Annulé"
+  PAYE:        15,  // case à cocher
+  DATE_PAIEMENT: 16,
+  MONTANT:     17,
+  NUM_INSCRIPTION: 18,
+  EMAIL_CONFIRMATION_ENVOYE: 19,
+};
+
+const NB_COLS = 19;
+
+// ============================================================
+//  1. INSTALLATION PRINCIPALE
+//  Lance cette fonction UNE SEULE FOIS pour tout créer
+// ============================================================
+function INSTALLER_TOUT() {
+  Logger.log("=== Démarrage installation AFS 59-62 ===");
+
+  const ss = creerOuOuvrirSheet();
+  creerOngletRecapitulatif(ss);
+
+  CONFIG.FORMATIONS.forEach(f => {
+    creerOngletFormation(ss, f);
+  });
+
+  creerOngletClients(ss);
+  configurerTriggers();
+
+  Logger.log("=== Installation terminée ! ===");
+  Logger.log("Sheet URL : " + ss.getUrl());
+
+  // Envoyer e-mail de confirmation à l'admin
+  MailApp.sendEmail({
+    to: CONFIG.ADMIN_EMAIL,
+    subject: "✅ AFS 59-62 — Système d'inscriptions installé",
+    body: `Bonjour,\n\nVotre système d'inscriptions AFS 59-62 est opérationnel.\n\nURL de votre Google Sheet :\n${ss.getUrl()}\n\nFormations configurées :\n${CONFIG.FORMATIONS.map(f=>`• ${f.code} — ${f.nom} (${f.places} places)`).join("\n")}\n\nCordialement,\nVotre système AFS 59-62`
+  });
+
+  SpreadsheetApp.getUi().alert("✅ Installation terminée !\n\nVotre système est opérationnel.\nVérifiez votre boîte Gmail pour le lien du Sheet.");
+}
+
+// ============================================================
+//  2. CRÉATION DU GOOGLE SHEET
+// ============================================================
+function creerOuOuvrirSheet() {
+  // Chercher un sheet existant dans le Drive
+  const files = DriveApp.getFilesByName(CONFIG.NOM_SHEET);
+  if (files.hasNext()) {
+    const file = files.next();
+    Logger.log("Sheet existant trouvé : " + file.getId());
+    return SpreadsheetApp.openById(file.getId());
+  }
+  // Créer un nouveau sheet
+  const ss = SpreadsheetApp.create(CONFIG.NOM_SHEET);
+  Logger.log("Nouveau sheet créé : " + ss.getId());
+  return ss;
+}
+
+// ── Onglet par formation ──────────────────────────────────────
+function creerOngletFormation(ss, formation) {
+  let sheet = ss.getSheetByName(formation.code);
+  if (!sheet) {
+    sheet = ss.insertSheet(formation.code);
+  } else {
+    sheet.clear();
+  }
+
+  // Couleur onglet
+  sheet.setTabColor(formation.couleur);
+
+  // En-têtes
+  const entetes = [
+    "Horodatage", "Nom", "Prénom", "Date naissance", "Lieu naissance",
+    "Dép. naiss.", "Adresse", "Code postal", "Ville", "E-mail", "Téléphone",
+    "Session", "Remarques", "Statut", "Payé ✓", "Date paiement",
+    "Montant (€)", "N° inscription", "Confirmation envoyée"
+  ];
+
+  // Ligne de titre formation
+  const titre = sheet.getRange(1, 1, 1, NB_COLS);
+  titre.merge();
+  titre.setValue(`${CONFIG.NOM_ORGANISATION} — ${formation.nom} — Places : ${formation.places}`);
+  titre.setBackground(formation.couleur);
+  titre.setFontColor("#FFFFFF");
+  titre.setFontWeight("bold");
+  titre.setFontSize(11);
+
+  // Ligne jauge
+  const jauge = sheet.getRange(2, 1, 1, NB_COLS);
+  jauge.merge();
+  jauge.setFormula(`="Inscrits : "&COUNTA(B4:B)&" / ${formation.places} places — "&IF(COUNTA(B4:B)>=${formation.places},"⛔ COMPLET","✅ Ouvert")`);
+  jauge.setBackground("#F5F5F5");
+  jauge.setFontWeight("bold");
+  jauge.setFontSize(10);
+
+  // En-têtes colonnes
+  const headerRow = sheet.getRange(3, 1, 1, NB_COLS);
+  headerRow.setValues([entetes]);
+  headerRow.setBackground("#1A1614");
+  headerRow.setFontColor("#FFFFFF");
+  headerRow.setFontWeight("bold");
+  headerRow.setFontSize(9);
+  sheet.setFrozenRows(3);
+
+  // Mise en forme colonnes
+  sheet.setColumnWidth(1, 130);   // Horodatage
+  sheet.setColumnWidth(2, 110);   // Nom
+  sheet.setColumnWidth(3, 110);   // Prénom
+  sheet.setColumnWidth(4, 100);   // DDN
+  sheet.setColumnWidth(5, 100);   // Lieu naiss
+  sheet.setColumnWidth(6, 60);    // Dept
+  sheet.setColumnWidth(7, 160);   // Adresse
+  sheet.setColumnWidth(8, 80);    // CP
+  sheet.setColumnWidth(9, 100);   // Ville
+  sheet.setColumnWidth(10, 170);  // Email
+  sheet.setColumnWidth(11, 110);  // Tél
+  sheet.setColumnWidth(12, 180);  // Session
+  sheet.setColumnWidth(13, 160);  // Remarques
+  sheet.setColumnWidth(14, 90);   // Statut
+  sheet.setColumnWidth(15, 60);   // Payé
+  sheet.setColumnWidth(16, 100);  // Date paiement
+  sheet.setColumnWidth(17, 80);   // Montant
+  sheet.setColumnWidth(18, 110);  // N° inscription
+  sheet.setColumnWidth(19, 80);   // Email envoyé
+
+  // Mise en forme conditionnelle colonne Statut
+  const rangeStatut = sheet.getRange("N4:N1000");
+  const reglesStatut = sheet.getConditionalFormatRules();
+  reglesStatut.push(SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo("Confirmé").setBackground("#D4EDDA").setFontColor("#155724").setRanges([rangeStatut]).build());
+  reglesStatut.push(SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo("En attente").setBackground("#FFF3CD").setFontColor("#856404").setRanges([rangeStatut]).build());
+  reglesStatut.push(SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo("Annulé").setBackground("#F8D7DA").setFontColor("#721C24").setRanges([rangeStatut]).build());
+  sheet.setConditionalFormatRules(reglesStatut);
+
+  // Validation colonne Statut
+  const validationStatut = SpreadsheetApp.newDataValidation()
+    .requireValueInList(["En attente", "Confirmé", "Annulé"], true).build();
+  sheet.getRange("N4:N1000").setDataValidation(validationStatut);
+
+  // Cases à cocher colonne Payé
+  sheet.getRange("O4:O1000").insertCheckboxes();
+
+  // Alternance lignes
+  sheet.getRange("A4:S1000").applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY);
+
+  Logger.log(`Onglet ${formation.code} créé`);
+  return sheet;
+}
+
+// ── Onglet récapitulatif ──────────────────────────────────────
+function creerOngletRecapitulatif(ss) {
+  let sheet = ss.getSheetByName("📊 Récap");
+  if (!sheet) sheet = ss.insertSheet("📊 Récap", 0);
+  else sheet.clear();
+
+  sheet.setTabColor("#1A1614");
+
+  // Titre
+  const titre = sheet.getRange("A1:F1");
+  titre.merge();
+  titre.setValue(`${CONFIG.NOM_ORGANISATION} — Tableau de bord inscriptions`);
+  titre.setBackground("#1A1614").setFontColor("#FFFFFF").setFontWeight("bold").setFontSize(13);
+  sheet.setRowHeight(1, 36);
+
+  // Sous-titre date
+  sheet.getRange("A2:F2").merge().setFormula('="Mis à jour le "&TEXT(NOW(),"dd/mm/yyyy à hh:mm")');
+  sheet.getRange("A2:F2").setFontColor("#888888").setFontSize(9).setFontStyle("italic");
+
+  // En-têtes tableau
+  const headers = ["Formation", "Places max", "Inscrits", "Confirmés", "Payés", "Disponibles"];
+  sheet.getRange(4, 1, 1, 6).setValues([headers])
+    .setBackground("#C0392B").setFontColor("#FFFFFF").setFontWeight("bold").setFontSize(9);
+
+  // Données par formation
+  CONFIG.FORMATIONS.forEach((f, i) => {
+    const row = 5 + i;
+    const r = sheet.getRange(row, 1, 1, 6);
+    r.setValues([[
+      `${f.code} — ${f.nom}`,
+      f.places,
+      `=IFERROR(COUNTA('${f.code}'!B4:B),0)`,
+      `=IFERROR(COUNTIF('${f.code}'!N4:N,"Confirmé"),0)`,
+      `=IFERROR(COUNTIF('${f.code}'!O4:O,TRUE),0)`,
+      `=${f.places}-IFERROR(COUNTA('${f.code}'!B4:B),0)`
+    ]]);
+    // Coloration dispo
+    const rangeDispo = sheet.getRange(row, 6);
+    const reglesDispo = sheet.getConditionalFormatRules();
+    reglesDispo.push(SpreadsheetApp.newConditionalFormatRule()
+      .whenNumberLessThan(1).setBackground("#F8D7DA").setFontColor("#721C24").setRanges([rangeDispo]).build());
+    reglesDispo.push(SpreadsheetApp.newConditionalFormatRule()
+      .whenNumberBetween(1, 3).setBackground("#FFF3CD").setFontColor("#856404").setRanges([rangeDispo]).build());
+    reglesDispo.push(SpreadsheetApp.newConditionalFormatRule()
+      .whenNumberGreaterThan(3).setBackground("#D4EDDA").setFontColor("#155724").setRanges([rangeDispo]).build());
+    sheet.setConditionalFormatRules(reglesDispo);
+  });
+
+  // Totaux
+  const rowTot = 5 + CONFIG.FORMATIONS.length + 1;
+  sheet.getRange(rowTot, 1).setValue("TOTAL").setFontWeight("bold");
+  sheet.getRange(rowTot, 3).setFormula(`=SUM(C5:C${rowTot-1})`).setFontWeight("bold");
+  sheet.getRange(rowTot, 4).setFormula(`=SUM(D5:D${rowTot-1})`).setFontWeight("bold");
+  sheet.getRange(rowTot, 5).setFormula(`=SUM(E5:E${rowTot-1})`).setFontWeight("bold");
+  sheet.getRange(rowTot, 6).setFormula(`=SUM(F5:F${rowTot-1})`).setFontWeight("bold");
+
+  sheet.setColumnWidth(1, 280);
+  sheet.setColumnWidth(2, 80);
+  sheet.setColumnWidth(3, 70);
+  sheet.setColumnWidth(4, 80);
+  sheet.setColumnWidth(5, 60);
+  sheet.setColumnWidth(6, 80);
+
+  Logger.log("Onglet Récap créé");
+}
+
+// ── Onglet dossier clients (historique) ──────────────────────
+function creerOngletClients(ss) {
+  let sheet = ss.getSheetByName("👥 Clients");
+  if (!sheet) sheet = ss.insertSheet("👥 Clients");
+  else sheet.clear();
+
+  sheet.setTabColor("#6A1B9A");
+
+  const titre = sheet.getRange("A1:G1");
+  titre.merge().setValue("Dossier clients — Historique formations");
+  titre.setBackground("#6A1B9A").setFontColor("#FFFFFF").setFontWeight("bold").setFontSize(11);
+
+  const headers = ["E-mail", "Nom", "Prénom", "Téléphone", "Ville", "Formations suivies", "Dernière inscription"];
+  sheet.getRange(2, 1, 1, 7).setValues([headers])
+    .setBackground("#1A1614").setFontColor("#FFFFFF").setFontWeight("bold").setFontSize(9);
+  sheet.setFrozenRows(2);
+
+  sheet.setColumnWidth(1, 180);
+  sheet.setColumnWidth(2, 110);
+  sheet.setColumnWidth(3, 110);
+  sheet.setColumnWidth(4, 110);
+  sheet.setColumnWidth(5, 110);
+  sheet.setColumnWidth(6, 200);
+  sheet.setColumnWidth(7, 120);
+
+  Logger.log("Onglet Clients créé");
+}
+
+// ============================================================
+//  3. AJOUT D'UNE INSCRIPTION (appelé depuis l'appli)
+// ============================================================
+function ajouterInscription(data) {
+  /*
+  data = {
+    formationCode, nom, prenom, ddn, lieuNaiss, deptNaiss,
+    adresse, codePostal, ville, email, tel, session, remarques
+  }
+  */
+  const ss = SpreadsheetApp.openById(getSheetId());
+  const formation = CONFIG.FORMATIONS.find(f => f.code === data.formationCode);
+  if (!formation) return { succes: false, erreur: "Formation inconnue" };
+
+  const sheet = ss.getSheetByName(data.formationCode);
+  if (!sheet) return { succes: false, erreur: "Onglet introuvable" };
+
+  // Vérifier si places disponibles
+  const inscrits = sheet.getRange("B4:B").getValues().filter(r => r[0] !== "").length;
+  if (inscrits >= formation.places) {
+    return { succes: false, erreur: "Session complète (" + formation.places + "/" + formation.places + ")" };
+  }
+
+  // Générer numéro d'inscription
+  const num = genererNumeroInscription(data.formationCode);
+  const horodatage = new Date();
+
+  // Ajouter la ligne
+  const nouvelleRow = inscrits + 4; // ligne de données (après les 3 lignes d'en-tête)
+  sheet.getRange(nouvelleRow, COLS.HORODATAGE).setValue(horodatage);
+  sheet.getRange(nouvelleRow, COLS.NOM).setValue(data.nom.toUpperCase());
+  sheet.getRange(nouvelleRow, COLS.PRENOM).setValue(data.prenom);
+  sheet.getRange(nouvelleRow, COLS.DDN).setValue(data.ddn);
+  sheet.getRange(nouvelleRow, COLS.LIEU_NAISS).setValue(data.lieuNaiss);
+  sheet.getRange(nouvelleRow, COLS.DEPT_NAISS).setValue(data.deptNaiss);
+  sheet.getRange(nouvelleRow, COLS.ADRESSE).setValue(data.adresse);
+  sheet.getRange(nouvelleRow, COLS.CODE_POSTAL).setValue(data.codePostal);
+  sheet.getRange(nouvelleRow, COLS.VILLE).setValue(data.ville);
+  sheet.getRange(nouvelleRow, COLS.EMAIL).setValue(data.email.toLowerCase());
+  sheet.getRange(nouvelleRow, COLS.TEL).setValue(data.tel);
+  sheet.getRange(nouvelleRow, COLS.SESSION).setValue(data.session);
+  sheet.getRange(nouvelleRow, COLS.REMARQUES).setValue(data.remarques || "");
+  sheet.getRange(nouvelleRow, COLS.STATUT).setValue("En attente");
+  sheet.getRange(nouvelleRow, COLS.PAYE).insertCheckboxes();
+  sheet.getRange(nouvelleRow, COLS.NUM_INSCRIPTION).setValue(num);
+  sheet.getRange(nouvelleRow, COLS.EMAIL_CONFIRMATION_ENVOYE).setValue("Non");
+
+  // Mise en couleur ligne
+  sheet.getRange(nouvelleRow, 1, 1, NB_COLS).setBackground("#FFFDE7");
+
+  // Mettre à jour dossier clients
+  mettreAJourDossierClient(ss, data, formation.nom);
+
+  // Envoyer e-mails
+  envoyerConfirmationInscription(data, formation, num, inscrits + 1);
+  notifierAdmin(data, formation, num, inscrits + 1);
+
+  // Alerte si session presque pleine ou complète
+  if (inscrits + 1 >= formation.places) {
+    alerterSessionComplète(data.formationCode, formation, inscrits + 1);
+  } else if (inscrits + 1 >= formation.places - 2) {
+    alerterSessionPresquePleine(data.formationCode, formation, inscrits + 1);
+  }
+
+  return { succes: true, numero: num, inscrits: inscrits + 1, places: formation.places };
+}
+
+// ── Dossier clients ──────────────────────────────────────────
+function mettreAJourDossierClient(ss, data, nomFormation) {
+  const sheet = ss.getSheetByName("👥 Clients");
+  const emails = sheet.getRange("A3:A").getValues().map(r => r[0].toString().toLowerCase());
+  const emailLower = data.email.toLowerCase();
+  const idx = emails.indexOf(emailLower);
+  const today = Utilities.formatDate(new Date(), "Europe/Paris", "dd/MM/yyyy");
+
+  if (idx >= 0) {
+    // Client existant — ajouter la formation
+    const row = idx + 3;
+    const formationsActuelles = sheet.getRange(row, 6).getValue();
+    sheet.getRange(row, 6).setValue(formationsActuelles + ", " + nomFormation);
+    sheet.getRange(row, 7).setValue(today);
+  } else {
+    // Nouveau client
+    const nouvelleRow = emails.filter(e => e !== "").length + 3;
+    sheet.getRange(nouvelleRow, 1).setValue(data.email.toLowerCase());
+    sheet.getRange(nouvelleRow, 2).setValue(data.nom.toUpperCase());
+    sheet.getRange(nouvelleRow, 3).setValue(data.prenom);
+    sheet.getRange(nouvelleRow, 4).setValue(data.tel);
+    sheet.getRange(nouvelleRow, 5).setValue(data.ville);
+    sheet.getRange(nouvelleRow, 6).setValue(nomFormation);
+    sheet.getRange(nouvelleRow, 7).setValue(today);
+  }
+}
+
+// ── Numéro d'inscription ─────────────────────────────────────
+function genererNumeroInscription(code) {
+  const annee = new Date().getFullYear();
+  const mois = (new Date().getMonth() + 1).toString().padStart(2, "0");
+  const rand = Math.floor(Math.random() * 9000 + 1000);
+  return `${code}-${annee}${mois}-${rand}`;
+}
+
+// ============================================================
+//  4. EMAILS AUTOMATIQUES
+// ============================================================
+
+// Confirmation au candidat
+function envoyerConfirmationInscription(data, formation, num, inscrits) {
+  const sujet = `[${CONFIG.NOM_ORGANISATION}] Inscription reçue — ${formation.nom}`;
+  const corps = `
+Bonjour ${data.prenom},
+
+Votre demande d'inscription a bien été enregistrée.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  DÉTAILS DE VOTRE INSCRIPTION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+N° inscription : ${num}
+Formation      : ${formation.nom}
+Session        : ${data.session || "À confirmer"}
+Nom            : ${data.nom.toUpperCase()} ${data.prenom}
+Statut         : ⏳ En attente de paiement
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  RÈGLEMENT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Pour confirmer définitivement votre inscription, merci d'effectuer un virement bancaire :
+
+  IBAN    : ${CONFIG.IBAN}
+  Titulaire : ${CONFIG.TITULAIRE}
+  Référence : ${num}
+
+⚠️ Indiquez impérativement votre numéro d'inscription (${num}) en référence du virement.
+Votre inscription sera confirmée dès réception du paiement.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Pour toute question : ${CONFIG.ADMIN_EMAIL}
+
+Cordialement,
+${CONFIG.NOM_ORGANISATION}
+`;
+
+  MailApp.sendEmail({ to: data.email, subject: sujet, body: corps });
+}
+
+// Notification admin
+function notifierAdmin(data, formation, num, inscrits) {
+  const sujet = `[AFS] Nouvelle inscription — ${formation.code} — ${data.nom} ${data.prenom}`;
+  const corps = `Nouvelle inscription reçue.
+
+N°       : ${num}
+Formation : ${formation.nom} (${inscrits}/${formation.places})
+Candidat  : ${data.nom.toUpperCase()} ${data.prenom}
+E-mail    : ${data.email}
+Tél       : ${data.tel}
+Ville     : ${data.ville}
+Session   : ${data.session || "Non précisée"}
+Remarques : ${data.remarques || "—"}
+
+Statut paiement : En attente du virement (réf. ${num})
+`;
+  MailApp.sendEmail({ to: CONFIG.ADMIN_EMAIL, subject: sujet, body: corps });
+}
+
+// Alerte session presque pleine
+function alerterSessionPresquePleine(code, formation, inscrits) {
+  MailApp.sendEmail({
+    to: CONFIG.ADMIN_EMAIL,
+    subject: `⚠️ [AFS] ${code} — Plus que ${formation.places - inscrits} place(s) !`,
+    body: `Attention — la session ${formation.nom} n'a plus que ${formation.places - inscrits} place(s) disponible(s) (${inscrits}/${formation.places}).`
+  });
+}
+
+// Alerte session complète
+function alerterSessionComplète(code, formation, inscrits) {
+  MailApp.sendEmail({
+    to: CONFIG.ADMIN_EMAIL,
+    subject: `⛔ [AFS] ${code} — SESSION COMPLÈTE (${inscrits}/${formation.places})`,
+    body: `La session ${formation.nom} est complète. Elle sera automatiquement marquée comme indisponible.\n\nPensez à ouvrir une nouvelle session si nécessaire.`
+  });
+}
+
+// ============================================================
+//  5. TRIGGER : DÉTECTION PAIEMENT (cochage manuel)
+//  Se déclenche quand vous cochez "Payé ✓" dans le Sheet
+// ============================================================
+function onEdit(e) {
+  const sheet = e.range.getSheet();
+  const col = e.range.getColumn();
+  const row = e.range.getRow();
+
+  // Vérifier si c'est la colonne "Payé" (col 15) sur un onglet formation
+  const sheetName = sheet.getName();
+  const isFormationSheet = CONFIG.FORMATIONS.some(f => f.code === sheetName);
+  if (!isFormationSheet) return;
+  if (col !== COLS.PAYE) return;
+  if (row < 4) return;
+
+  const estPaye = e.range.getValue();
+  if (estPaye !== true) return;
+
+  // Récupérer les données de la ligne
+  const rowData = sheet.getRange(row, 1, 1, NB_COLS).getValues()[0];
+  const email = rowData[COLS.EMAIL - 1];
+  const prenom = rowData[COLS.PRENOM - 1];
+  const nom = rowData[COLS.NOM - 1];
+  const formation = rowData[COLS.SESSION - 1];
+  const num = rowData[COLS.NUM_INSCRIPTION - 1];
+  const confirmEnvoye = rowData[COLS.EMAIL_CONFIRMATION_ENVOYE - 1];
+
+  if (!email || confirmEnvoye === "Oui") return;
+
+  // Mettre à jour statut
+  sheet.getRange(row, COLS.STATUT).setValue("Confirmé");
+  sheet.getRange(row, COLS.DATE_PAIEMENT).setValue(Utilities.formatDate(new Date(), "Europe/Paris", "dd/MM/yyyy"));
+  sheet.getRange(row, COLS.EMAIL_CONFIRMATION_ENVOYE).setValue("Oui");
+  sheet.getRange(row, 1, 1, NB_COLS).setBackground("#D4EDDA");
+
+  // Envoyer e-mail de confirmation de paiement
+  envoyerConfirmationPaiement(email, prenom, nom, num, formation, sheetName);
+
+  Logger.log(`Paiement confirmé pour ${nom} ${prenom} — ${num}`);
+}
+
+// E-mail confirmation paiement
+function envoyerConfirmationPaiement(email, prenom, nom, num, session, code) {
+  const sujet = `[${CONFIG.NOM_ORGANISATION}] ✅ Inscription CONFIRMÉE — ${code}`;
+  const corps = `
+Bonjour ${prenom},
+
+Votre paiement a bien été reçu. Votre inscription est maintenant confirmée !
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  INSCRIPTION CONFIRMÉE ✅
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+N° inscription : ${num}
+Formation      : ${code}
+Session        : ${session}
+Candidat       : ${nom.toUpperCase()} ${prenom}
+Statut         : ✅ CONFIRMÉ
+
+Conservez ce message comme justificatif d'inscription.
+
+Pour toute question : ${CONFIG.ADMIN_EMAIL}
+
+À bientôt,
+${CONFIG.NOM_ORGANISATION}
+`;
+  MailApp.sendEmail({ to: email, subject: sujet, body: corps });
+}
+
+// ============================================================
+//  6. ENVOI D'ALERTES AUX CLIENTS (nouvelle session)
+// ============================================================
+function envoyerAlertesNouvelleSession(codeFormation, lieuSession, dateSession, infoComplementaire) {
+  /*
+  Appel manuel depuis le Sheet via le menu personnalisé
+  */
+  const ss = SpreadsheetApp.openById(getSheetId());
+  const formation = CONFIG.FORMATIONS.find(f => f.code === codeFormation);
+  if (!formation) { SpreadsheetApp.getUi().alert("Formation introuvable"); return; }
+
+  const clientsSheet = ss.getSheetByName("👥 Clients");
+  const data = clientsSheet.getRange("A3:G1000").getValues().filter(r => r[0] !== "");
+
+  let cpt = 0;
+  data.forEach(row => {
+    const emailClient = row[0];
+    const prenomClient = row[2];
+    if (!emailClient) return;
+
+    MailApp.sendEmail({
+      to: emailClient,
+      subject: `[${CONFIG.NOM_ORGANISATION}] 📅 Nouvelle session — ${formation.nom}`,
+      body: `
+Bonjour ${prenomClient || ""},
+
+Une nouvelle session de formation est disponible !
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  NOUVELLE SESSION OUVERTE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Formation : ${formation.nom}
+Lieu      : ${lieuSession}
+Date      : ${dateSession}
+Places    : ${formation.places} (premier arrivé, premier servi)
+${infoComplementaire ? "\nInfo : " + infoComplementaire : ""}
+
+Pour vous inscrire, contactez-nous à : ${CONFIG.ADMIN_EMAIL}
+
+Cordialement,
+${CONFIG.NOM_ORGANISATION}
+`
+    });
+    cpt++;
+  });
+
+  SpreadsheetApp.getUi().alert(`✅ ${cpt} alertes envoyées !`);
+  MailApp.sendEmail({
+    to: CONFIG.ADMIN_EMAIL,
+    subject: `[AFS] Alertes envoyées — ${codeFormation} — ${lieuSession}`,
+    body: `${cpt} alertes envoyées pour la session ${codeFormation} du ${dateSession} à ${lieuSession}.`
+  });
+}
+
+// ============================================================
+//  7. TRIGGERS & MENU
+// ============================================================
+function configurerTriggers() {
+  // Supprimer les anciens triggers
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  // Trigger onEdit pour détection paiement
+  ScriptApp.newTrigger("onEdit").forSpreadsheet(SpreadsheetApp.openById(getSheetId())).onEdit().create();
+  Logger.log("Triggers configurés");
+}
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu("🚑 AFS 59-62")
+    .addItem("📊 Actualiser le récap", "actualiserRecap")
+    .addSeparator()
+    .addItem("📧 Envoyer alertes nouvelle session...", "dialogEnvoyerAlertes")
+    .addSeparator()
+    .addItem("⚙️ Réinstaller / reconfigurer", "INSTALLER_TOUT")
+    .addToUi();
+}
+
+function actualiserRecap() {
+  const ss = SpreadsheetApp.openById(getSheetId());
+  creerOngletRecapitulatif(ss);
+  SpreadsheetApp.getUi().alert("✅ Récap actualisé !");
+}
+
+function dialogEnvoyerAlertes() {
+  const ui = SpreadsheetApp.getUi();
+  const code = ui.prompt("Formation (code)", "Ex: PSE1, PSE2, BNSSA, GQS, SST...", ui.ButtonSet.OK_CANCEL);
+  if (code.getSelectedButton() !== ui.Button.OK) return;
+  const lieu = ui.prompt("Lieu de la session", "Ex: Sin-le-Noble", ui.ButtonSet.OK_CANCEL);
+  if (lieu.getSelectedButton() !== ui.Button.OK) return;
+  const date = ui.prompt("Date de la session", "Ex: 14 juin 2026", ui.ButtonSet.OK_CANCEL);
+  if (date.getSelectedButton() !== ui.Button.OK) return;
+  const info = ui.prompt("Info complémentaire (optionnel)", "Ex: apporter tenue de sport", ui.ButtonSet.OK_CANCEL);
+  envoyerAlertesNouvelleSession(code.getResponseText().trim(), lieu.getResponseText(), date.getResponseText(), info.getResponseText());
+}
+
+// ── Utilitaire : récupérer l'ID du Sheet ─────────────────────
+function getSheetId() {
+  const prop = PropertiesService.getScriptProperties().getProperty("SHEET_ID");
+  if (prop) return prop;
+  // Sinon chercher par nom
+  const files = DriveApp.getFilesByName(CONFIG.NOM_SHEET);
+  if (files.hasNext()) {
+    const id = files.next().getId();
+    PropertiesService.getScriptProperties().setProperty("SHEET_ID", id);
+    return id;
+  }
+  throw new Error("Sheet introuvable. Lancez d'abord INSTALLER_TOUT().");
+}
+
+// ── Test : ajouter une inscription de démo ───────────────────
+function TESTER_UNE_INSCRIPTION() {
+  const result = ajouterInscription({
+    formationCode: "PSE1",
+    nom: "DUPONT",
+    prenom: "Marie",
+    ddn: "1990-05-15",
+    lieuNaiss: "Lille",
+    deptNaiss: "59",
+    adresse: "12 rue de la Paix",
+    codePostal: "59500",
+    ville: "Douai",
+    email: CONFIG.ADMIN_EMAIL, // envoie à vous-même pour le test
+    tel: "06 12 34 56 78",
+    session: "PSE1 — Sin-le-Noble — 14 juin 2026",
+    remarques: "Test d'inscription"
+  });
+  Logger.log("Résultat test : " + JSON.stringify(result));
+  SpreadsheetApp.getUi().alert("Test terminé !\n\n" + JSON.stringify(result, null, 2));
+}
